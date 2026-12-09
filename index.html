@@ -1,0 +1,1087 @@
+<!DOCTYPE html>
+<html lang="ja">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no">
+  <title>生写真管理</title>
+  <!-- Tailwind CSS -->
+  <script src="https://cdn.tailwindcss.com"></script>
+  <!-- ExcelJS (セルの黒塗り書式を含めた .xlsx 読み書き用) -->
+  <script src="https://cdn.jsdelivr.net/npm/exceljs@4.4.0/dist/exceljs.min.js"></script>
+  <style>
+    @import url('https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700&family=Noto+Sans+JP:wght@400;500;700&display=swap');
+    body {
+      font-family: 'Inter', 'Noto Sans JP', -apple-system, BlinkMacSystemFont, sans-serif;
+      -webkit-tap-highlight-color: transparent;
+      overscroll-behavior-y: none;
+    }
+    /* 状況ごとの色分け（photo_app.py準拠） */
+    .row-complete { background-color: #dff3e0; }
+    .row-partial  { background-color: #fff3cf; }
+    .row-empty    { background-color: #ffffff; color: #888888; }
+
+    /* ボトムシートのアニメーション */
+    .sheet-enter {
+      animation: slideUp 0.2s ease-out forwards;
+    }
+    @keyframes slideUp {
+      from { transform: translateY(100%); opacity: 0.6; }
+      to   { transform: translateY(0); opacity: 1; }
+    }
+    /* スクロールバー控えめ */
+    ::-webkit-scrollbar { width: 6px; height: 6px; }
+    ::-webkit-scrollbar-thumb { background: #cbd5e1; border-radius: 9999px; }
+  </style>
+  <link rel="manifest" href="manifest.json">
+  <meta name="theme-color" content="2e7d32">
+</head>
+<body class="bg-slate-100 text-slate-800 min-h-screen flex flex-col">
+
+  <!-- ヘッダー -->
+  <header class="bg-white border-b border-slate-200 sticky top-0 z-20 shadow-sm">
+    <div class="max-w-3xl mx-auto px-3 py-2.5 flex items-center justify-between gap-2">
+      <div class="min-w-0">
+        <h1 class="text-lg font-bold text-slate-900 leading-tight truncate">生写真管理</h1>
+        <p id="fileNameDisplay" class="text-xs text-slate-500 truncate">浅井恋乃未_一覧.xlsx</p>
+      </div>
+      <div class="flex items-center gap-1.5 shrink-0">
+        <input type="file" id="excelInput" accept=".xlsx" class="hidden">
+        <button id="btnImport" type="button"
+          class="px-3 py-2 text-xs sm:text-sm font-medium bg-slate-100 hover:bg-slate-200 active:bg-slate-300 text-slate-700 rounded-xl transition flex items-center gap-1">
+          <span>📂</span><span>Excel読込</span>
+        </button>
+        <button id="btnExport" type="button"
+          class="px-3 py-2 text-xs sm:text-sm font-medium bg-indigo-600 hover:bg-indigo-700 active:bg-indigo-800 text-white rounded-xl shadow-sm transition flex items-center gap-1">
+          <span>💾</span><span>Excel保存</span>
+        </button>
+      </div>
+    </div>
+
+    <!-- ツールバー & 検索 -->
+    <div class="max-w-3xl mx-auto px-3 pb-2.5 space-y-2">
+      <div class="grid grid-cols-3 gap-2">
+        <button id="btnTradeList" type="button"
+          class="py-2 px-2 text-xs sm:text-sm font-medium bg-emerald-50 hover:bg-emerald-100 active:bg-emerald-200 text-emerald-800 border border-emerald-200 rounded-xl transition">
+          トレード一覧
+        </button>
+        <button id="btnMissingList" type="button"
+          class="py-2 px-2 text-xs sm:text-sm font-medium bg-amber-50 hover:bg-amber-100 active:bg-amber-200 text-amber-800 border border-amber-200 rounded-xl transition">
+          未所持一覧
+        </button>
+        <button id="btnAddDesign" type="button"
+          class="py-2 px-2 text-xs sm:text-sm font-medium bg-sky-50 hover:bg-sky-100 active:bg-sky-200 text-sky-800 border border-sky-200 rounded-xl transition">
+          ＋ 絵柄追加
+        </button>
+      </div>
+
+      <!-- 検索バー -->
+      <div class="relative">
+        <span class="absolute left-3 top-1/2 -translate-y-1/2 text-slate-400 text-sm">🔍</span>
+        <input id="searchInput" type="search" placeholder="絵柄を検索（全角半角・空白・/ を無視）"
+          class="w-full pl-9 pr-9 py-2 text-sm bg-slate-100 border border-slate-200 rounded-xl focus:outline-none focus:ring-2 focus:ring-indigo-400 focus:bg-white transition">
+        <button id="btnClearSearch" type="button"
+          class="hidden absolute right-2.5 top-1/2 -translate-y-1/2 text-slate-400 hover:text-slate-600 p-1 text-xs">
+          ✕
+        </button>
+      </div>
+
+      <!-- 全体サマリー -->
+      <div id="summaryBar" class="text-xs text-slate-600 font-medium text-center bg-slate-50 border border-slate-200/80 rounded-lg py-1.5 px-2">
+        読み込み中...
+      </div>
+    </div>
+  </header>
+
+  <!-- 絵柄一覧 -->
+  <main class="flex-1 max-w-3xl w-full mx-auto px-3 py-3 pb-16">
+    <div id="designList" class="space-y-2"></div>
+    <div id="emptyState" class="hidden text-center py-12 text-slate-400 text-sm">
+      該当する絵柄がありません
+    </div>
+  </main>
+
+  <!-- 編集用ボトムシート / モーダル -->
+  <div id="editModal" class="hidden fixed inset-0 z-30 flex items-end sm:items-center justify-center bg-black/50 backdrop-blur-[1px]">
+    <div class="sheet-enter bg-white w-full sm:max-w-md rounded-t-3xl sm:rounded-2xl shadow-2xl overflow-hidden max-h-[90vh] flex flex-col">
+      <!-- モーダルヘッダー -->
+      <div class="px-5 pt-4 pb-3 border-b border-slate-100 flex items-start justify-between gap-3">
+        <div class="min-w-0">
+          <div class="flex items-center gap-2 mb-1">
+            <span id="editStatusBadge" class="text-xs font-bold px-2 py-0.5 rounded-full"></span>
+            <span id="editTotalBadge" class="text-xs text-slate-500 font-medium"></span>
+          </div>
+          <h2 id="editTitle" class="text-base sm:text-lg font-bold text-slate-900 break-words"></h2>
+        </div>
+        <button id="btnCloseEdit" type="button"
+          class="shrink-0 w-9 h-9 rounded-full bg-slate-100 hover:bg-slate-200 flex items-center justify-center text-slate-600 font-bold">
+          ✕
+        </button>
+      </div>
+
+      <!-- ポーズ別枚数コントロール -->
+      <div class="p-4 overflow-y-auto space-y-4">
+        <div id="editPosesContainer" class="grid grid-cols-2 gap-3"></div>
+
+        <!-- 手元に残す枚数 -->
+        <div class="bg-slate-50 border border-slate-200 rounded-2xl p-3.5">
+          <div class="flex items-center justify-between gap-2">
+            <div>
+              <div class="text-sm font-bold text-slate-800">手元に残す枚数</div>
+              <div class="text-[11px] text-slate-500">トレード一覧でこれを超えた分が出せる枚数</div>
+            </div>
+            <div class="flex items-center gap-2 shrink-0">
+              <button id="btnKeepMinus" type="button"
+                class="w-10 h-10 rounded-xl bg-white border border-slate-300 text-lg font-bold text-slate-700 active:bg-slate-200 disabled:opacity-40">−</button>
+              <span id="editKeepValue" class="w-7 text-center text-lg font-bold text-slate-900">1</span>
+              <button id="btnKeepPlus" type="button"
+                class="w-10 h-10 rounded-xl bg-white border border-slate-300 text-lg font-bold text-slate-700 active:bg-slate-200">＋</button>
+            </div>
+          </div>
+        </div>
+
+        <!-- 名前変更・削除 -->
+        <div class="grid grid-cols-2 gap-2.5 pt-1">
+          <button id="btnRenameDesign" type="button"
+            class="py-2.5 px-3 text-sm font-medium bg-slate-100 hover:bg-slate-200 active:bg-slate-300 text-slate-700 rounded-xl transition">
+            ✏️ 名前を変更
+          </button>
+          <button id="btnDeleteDesign" type="button"
+            class="py-2.5 px-3 text-sm font-medium bg-rose-50 hover:bg-rose-100 active:bg-rose-200 text-rose-700 border border-rose-200 rounded-xl transition">
+            🗑️ 絵柄を削除
+          </button>
+        </div>
+      </div>
+    </div>
+  </div>
+
+  <!-- 一覧表示モーダル（トレード一覧・未所持一覧） -->
+  <div id="listModal" class="hidden fixed inset-0 z-40 flex items-center justify-center p-3 bg-black/50 backdrop-blur-[1px]">
+    <div class="bg-white w-full max-w-lg rounded-2xl shadow-2xl overflow-hidden flex flex-col max-h-[88vh]">
+      <div class="px-4 py-3 border-b border-slate-200 flex items-center justify-between">
+        <h2 id="listModalTitle" class="text-base font-bold text-slate-900">一覧</h2>
+        <button id="btnCloseList" type="button"
+          class="w-8 h-8 rounded-full bg-slate-100 hover:bg-slate-200 flex items-center justify-center text-slate-600 font-bold">✕</button>
+      </div>
+
+      <div class="px-4 pt-3 pb-2 space-y-2">
+        <label id="skipAllWrapper" class="hidden flex items-center gap-2 text-sm text-slate-700 select-none cursor-pointer">
+          <input id="chkSkipAll" type="checkbox" class="w-4 h-4 rounded accent-indigo-600">
+          <span>1枚も持っていない絵柄を省く</span>
+        </label>
+        <p id="listModalInfo" class="text-xs text-slate-500 font-medium"></p>
+      </div>
+
+      <div class="px-4 flex-1 min-h-0 flex flex-col">
+        <textarea id="listModalText" readonly rows="12"
+          class="w-full flex-1 p-3 text-sm bg-slate-50 border border-slate-200 rounded-xl resize-none focus:outline-none font-mono leading-relaxed"></textarea>
+      </div>
+
+      <div class="p-4 flex items-center justify-end gap-2">
+        <button id="btnSaveText" type="button"
+          class="px-4 py-2.5 text-sm font-medium bg-slate-100 hover:bg-slate-200 active:bg-slate-300 text-slate-700 rounded-xl transition">
+          💾 テキスト保存
+        </button>
+        <button id="btnCopyText" type="button"
+          class="px-5 py-2.5 text-sm font-medium bg-indigo-600 hover:bg-indigo-700 active:bg-indigo-800 text-white rounded-xl shadow-sm transition">
+          📋 コピー
+        </button>
+      </div>
+    </div>
+  </div>
+
+  <!-- 汎用入力ダイアログ（絵柄追加・名前変更用） -->
+  <div id="promptModal" class="hidden fixed inset-0 z-50 flex items-center justify-center p-4 bg-black/50 backdrop-blur-[1px]">
+    <div class="bg-white w-full max-w-sm rounded-2xl shadow-2xl p-5 space-y-4">
+      <h3 id="promptTitle" class="text-base font-bold text-slate-900"></h3>
+      <input id="promptInput" type="text"
+        class="w-full px-3.5 py-2.5 text-sm border border-slate-300 rounded-xl focus:outline-none focus:ring-2 focus:ring-indigo-400">
+      <p id="promptError" class="hidden text-xs text-rose-600 font-medium"></p>
+      <div class="flex justify-end gap-2">
+        <button id="btnPromptCancel" type="button"
+          class="px-4 py-2 text-sm font-medium bg-slate-100 hover:bg-slate-200 text-slate-700 rounded-xl">キャンセル</button>
+        <button id="btnPromptOk" type="button"
+          class="px-4 py-2 text-sm font-medium bg-indigo-600 hover:bg-indigo-700 text-white rounded-xl">決定</button>
+      </div>
+    </div>
+  </div>
+
+  <!-- 汎用確認ダイアログ（削除確認用） -->
+  <div id="confirmModal" class="hidden fixed inset-0 z-50 flex items-center justify-center p-4 bg-black/50 backdrop-blur-[1px]">
+    <div class="bg-white w-full max-w-sm rounded-2xl shadow-2xl p-5 space-y-4">
+      <h3 id="confirmTitle" class="text-base font-bold text-slate-900">確認</h3>
+      <p id="confirmMessage" class="text-sm text-slate-600 whitespace-pre-line leading-relaxed"></p>
+      <div class="flex justify-end gap-2">
+        <button id="btnConfirmCancel" type="button"
+          class="px-4 py-2 text-sm font-medium bg-slate-100 hover:bg-slate-200 text-slate-700 rounded-xl">キャンセル</button>
+        <button id="btnConfirmOk" type="button"
+          class="px-4 py-2 text-sm font-medium bg-rose-600 hover:bg-rose-700 text-white rounded-xl">削除する</button>
+      </div>
+    </div>
+  </div>
+
+  <!-- トースト通知 -->
+  <div id="toast" class="pointer-events-none fixed bottom-5 left-1/2 -translate-x-1/2 z-50 opacity-0 transition-opacity duration-200">
+    <div id="toastInner" class="bg-slate-900/90 text-white text-xs sm:text-sm font-medium px-4 py-2.5 rounded-full shadow-lg whitespace-nowrap"></div>
+  </div>
+
+  <script>
+    // =========================================================================
+    // 定数・設定（photo_manager.py 準拠）
+    // =========================================================================
+    const STORAGE_KEY = 'photo_manager_web_v1';
+    const HEADER_ROW = 2;
+    const NAME_COL = 2;          // B列
+    const KEEP_HEADER = '残す枚数';
+    const DEFAULT_KEEP = 1;
+    const OMIT_ONE = true;       // 余剰1枚のとき数字を省略
+    const ALL_LABEL = '全種';
+
+    // 初期サンプルデータ（初回起動時用）
+    const SAMPLE_DATA = {
+      fileName: '浅井恋乃未_一覧.xlsx',
+      poses: ['ヨリ', 'チュウ', 'ヒキ', 'スワリ'],
+      items: [
+        {
+          id: 'sample-1',
+          name: '四期生 お披露目制服',
+          counts: { 'ヨリ': 4, 'チュウ': 4, 'ヒキ': 4, 'スワリ': 1 },
+          blocked: {},
+          keep: 1
+        },
+        {
+          id: 'sample-2',
+          name: '2025 浴衣',
+          counts: { 'ヨリ': 2, 'チュウ': 1, 'ヒキ': 0, 'スワリ': 1 },
+          blocked: {},
+          keep: 1
+        },
+        {
+          id: 'sample-3',
+          name: '桜月 封入',
+          counts: { 'ヨリ': 0, 'チュウ': 0, 'ヒキ': 0, 'スワリ': 0 },
+          blocked: {},
+          keep: 1
+        },
+        {
+          id: 'sample-4',
+          name: 'ライブ会場限定 3種',
+          counts: { 'ヨリ': 3, 'チュウ': 1, 'ヒキ': 2, 'スワリ': 0 },
+          blocked: { 'スワリ': true }, // 黒塗り（存在しないポーズ）
+          keep: 2
+        }
+      ]
+    };
+
+    // =========================================================================
+    // アプリケーション状態
+    // =========================================================================
+    let state = {
+      fileName: SAMPLE_DATA.fileName,
+      poses: [...SAMPLE_DATA.poses],
+      items: []
+    };
+    let editingId = null;      // 現在編集中の絵柄ID
+    let currentListMode = null; // 'trade' | 'missing'
+    let toastTimer = null;
+
+    // =========================================================================
+    // ユーティリティ関数
+    // =========================================================================
+    /** 表記ゆれ対策: NFKC正規化 + 小文字化 + 空白とスラッシュ除去 */
+    function norm(str) {
+      return String(str ?? '')
+        .normalize('NFKC')
+        .toLowerCase()
+        .replace(/[\s/]+/g, '');
+    }
+
+    /** ユニークID生成 */
+    function uid() {
+      return 'id-' + Date.now().toString(36) + '-' + Math.random().toString(36).slice(2, 7);
+    }
+
+    /** 出力テキストファイル名（photo_manager.output_name 準拠） */
+    function outputName(fileName, prefix) {
+      let stem = String(fileName || '生写真_一覧.xlsx').replace(/\.[^.]+$/, '');
+      if (stem.endsWith('_一覧')) {
+        stem = stem.slice(0, -'_一覧'.length);
+      }
+      return `${prefix}_${stem}.txt`;
+    }
+
+    /** トースト表示 */
+    function showToast(msg, isError = false) {
+      const toast = document.getElementById('toast');
+      const inner = document.getElementById('toastInner');
+      inner.textContent = msg;
+      inner.className = isError
+        ? 'bg-rose-600 text-white text-xs sm:text-sm font-medium px-4 py-2.5 rounded-full shadow-lg whitespace-nowrap'
+        : 'bg-slate-900/90 text-white text-xs sm:text-sm font-medium px-4 py-2.5 rounded-full shadow-lg whitespace-nowrap';
+      toast.classList.remove('opacity-0');
+      toast.classList.add('opacity-100');
+      clearTimeout(toastTimer);
+      toastTimer = setTimeout(() => {
+        toast.classList.remove('opacity-100');
+        toast.classList.add('opacity-0');
+      }, 2400);
+    }
+
+    /** HTMLエスケープ */
+    function escapeHtml(str) {
+      return String(str)
+        .replace(/&/g, '&amp;')
+        .replace(/</g, '&lt;')
+        .replace(/>/g, '&gt;')
+        .replace(/"/g, '&quot;')
+        .replace(/'/g, '&#39;');
+    }
+
+    // =========================================================================
+    // 永続化 (localStorage)
+    // =========================================================================
+    function loadState() {
+      try {
+        const raw = localStorage.getItem(STORAGE_KEY);
+        if (raw) {
+          const parsed = JSON.parse(raw);
+          if (parsed && Array.isArray(parsed.poses) && Array.isArray(parsed.items)) {
+            state = parsed;
+            return;
+          }
+        }
+      } catch (e) {
+        console.error('localStorage load error:', e);
+      }
+      // 初回または破損時はサンプルデータをセット
+      state = JSON.parse(JSON.stringify(SAMPLE_DATA));
+      saveState();
+    }
+
+    function saveState() {
+      try {
+        localStorage.setItem(STORAGE_KEY, JSON.stringify(state));
+      } catch (e) {
+        showToast('ブラウザへの保存に失敗しました', true);
+      }
+    }
+
+    // =========================================================================
+    // ビジネスロジック（状況判定・一覧生成）
+    // =========================================================================
+    function getItemStatus(item) {
+      const existingPoses = state.poses.filter(p => !item.blocked?.[p]);
+      const missingCount = existingPoses.filter(p => (item.counts?.[p] || 0) === 0).length;
+      if (existingPoses.length === 0 || missingCount === existingPoses.length) {
+        return { label: '未所持', tag: 'empty' };
+      }
+      if (missingCount === 0) {
+        return { label: 'コンプ', tag: 'complete' };
+      }
+      return { label: `あと${missingCount}種`, tag: 'partial' };
+    }
+
+    function getItemTotal(item) {
+      return state.poses.reduce((sum, p) => {
+        if (item.blocked?.[p]) return sum;
+        return sum + (item.counts?.[p] || 0);
+      }, 0);
+    }
+
+    function buildTradeLines() {
+      const lines = [];
+      for (const item of state.items) {
+        const keep = typeof item.keep === 'number' && item.keep >= 0 ? item.keep : DEFAULT_KEEP;
+        const parts = [];
+        for (const p of state.poses) {
+          if (item.blocked?.[p]) continue;
+          const n = item.counts?.[p] || 0;
+          if (n > keep) {
+            const spare = n - keep;
+            parts.push(OMIT_ONE && spare === 1 ? p : `${p}${spare}`);
+          }
+        }
+        if (parts.length > 0) {
+          lines.push(`${item.name} ${parts.join('')}`);
+        }
+      }
+      return lines;
+    }
+
+    function buildMissingLines(skipAll) {
+      const lines = [];
+      let allMissing = 0;
+      for (const item of state.items) {
+        const existing = state.poses.filter(p => !item.blocked?.[p]);
+        const missing = existing.filter(p => (item.counts?.[p] || 0) === 0);
+        if (missing.length === 0) continue;
+        let label;
+        if (existing.length > 0 && missing.length === existing.length) {
+          allMissing++;
+          if (skipAll) continue;
+          label = ALL_LABEL ? ALL_LABEL : missing.join('');
+        } else {
+          label = missing.join('');
+        }
+        lines.push(`${item.name} ${label}`);
+      }
+      return { lines, allMissing };
+    }
+
+    // =========================================================================
+    // 画面描画
+    // =========================================================================
+    function renderAll() {
+      document.getElementById('fileNameDisplay').textContent = state.fileName || '未保存.xlsx';
+      renderSummary();
+      renderList();
+      if (editingId) {
+        const exists = state.items.some(it => it.id === editingId);
+        if (exists) renderEditModal();
+        else closeEditModal();
+      }
+    }
+
+    function renderSummary() {
+      const counts = { complete: 0, partial: 0, empty: 0 };
+      let have = 0;
+      let total = 0;
+      for (const item of state.items) {
+        const st = getItemStatus(item);
+        counts[st.tag]++;
+        const existing = state.poses.filter(p => !item.blocked?.[p]);
+        total += existing.length;
+        have += existing.filter(p => (item.counts?.[p] || 0) > 0).length;
+      }
+      const pct = total > 0 ? Math.round((100 * have) / total) : 0;
+      document.getElementById('summaryBar').textContent =
+        `コンプ ${counts.complete} ・ 一部 ${counts.partial} ・ 未所持 ${counts.empty}（種類 ${have}/${total}・${pct}%）`;
+    }
+
+    function renderList() {
+      const q = norm(document.getElementById('searchInput').value);
+      const container = document.getElementById('designList');
+      const emptyState = document.getElementById('emptyState');
+
+      const filtered = state.items.filter(it => !q || norm(it.name).includes(q));
+      if (filtered.length === 0) {
+        container.innerHTML = '';
+        emptyState.classList.remove('hidden');
+        return;
+      }
+      emptyState.classList.add('hidden');
+
+      const html = filtered.map(item => {
+        const st = getItemStatus(item);
+        const total = getItemTotal(item);
+        const rowClass = st.tag === 'complete' ? 'row-complete border-emerald-200'
+                       : st.tag === 'partial'  ? 'row-partial border-amber-200'
+                       : 'row-empty border-slate-200';
+        const badgeClass = st.tag === 'complete' ? 'bg-emerald-600 text-white'
+                         : st.tag === 'partial'  ? 'bg-amber-500 text-white'
+                         : 'bg-slate-200 text-slate-600';
+
+        const poseCells = state.poses.map(p => {
+          const isBlocked = !!item.blocked?.[p];
+          const val = isBlocked ? '■' : ((item.counts?.[p] || 0) > 0 ? item.counts[p] : '-');
+          const valClass = isBlocked
+            ? 'text-slate-900 font-bold'
+            : (item.counts?.[p] || 0) > 0
+              ? 'text-slate-900 font-bold'
+              : 'text-slate-400';
+          return `
+            <div class="flex flex-col items-center bg-white/70 rounded-lg py-1 px-1">
+              <span class="text-[10px] text-slate-500 leading-tight truncate max-w-full">${escapeHtml(p)}</span>
+              <span class="text-sm ${valClass} leading-snug">${val}</span>
+            </div>
+          `;
+        }).join('');
+
+        const keepNote = item.keep !== DEFAULT_KEEP
+          ? `<span class="text-[10px] bg-indigo-100 text-indigo-700 font-semibold px-1.5 py-0.5 rounded">残す:${item.keep}</span>`
+          : '';
+
+        return `
+          <div data-id="${escapeHtml(item.id)}"
+            class="design-card ${rowClass} border rounded-2xl p-3 shadow-sm active:scale-[0.99] transition cursor-pointer">
+            <div class="flex items-start justify-between gap-2 mb-2">
+              <div class="font-bold text-sm sm:text-base leading-snug break-words ${st.tag === 'empty' ? 'text-slate-500' : 'text-slate-900'}">
+                ${escapeHtml(item.name)}
+              </div>
+              <div class="flex items-center gap-1.5 shrink-0">
+                ${keepNote}
+                <span class="text-[11px] font-bold px-2 py-0.5 rounded-full ${badgeClass}">${st.label}</span>
+              </div>
+            </div>
+            <div class="flex items-center gap-1.5">
+              <div class="grid flex-1 gap-1.5" style="grid-template-columns: repeat(${Math.max(state.poses.length, 1)}, minmax(0, 1fr));">
+                ${poseCells}
+              </div>
+              <div class="flex flex-col items-center justify-center bg-white/80 rounded-lg py-1 px-2.5 min-w-[44px] border border-black/5">
+                <span class="text-[10px] text-slate-500 leading-tight">計</span>
+                <span class="text-sm font-bold text-slate-800 leading-snug">${total}</span>
+              </div>
+            </div>
+          </div>
+        `;
+      }).join('');
+
+      container.innerHTML = html;
+    }
+
+    // =========================================================================
+    // 編集ボトムシート
+    // =========================================================================
+    function openEditModal(id) {
+      editingId = id;
+      renderEditModal();
+      document.getElementById('editModal').classList.remove('hidden');
+    }
+
+    function closeEditModal() {
+      editingId = null;
+      document.getElementById('editModal').classList.add('hidden');
+    }
+
+    function renderEditModal() {
+      const item = state.items.find(it => it.id === editingId);
+      if (!item) return;
+
+      const st = getItemStatus(item);
+      const total = getItemTotal(item);
+      document.getElementById('editTitle').textContent = item.name;
+      const badge = document.getElementById('editStatusBadge');
+      badge.textContent = st.label;
+      badge.className = st.tag === 'complete'
+        ? 'text-xs font-bold px-2.5 py-0.5 rounded-full bg-emerald-100 text-emerald-800'
+        : st.tag === 'partial'
+          ? 'text-xs font-bold px-2.5 py-0.5 rounded-full bg-amber-100 text-amber-800'
+          : 'text-xs font-bold px-2.5 py-0.5 rounded-full bg-slate-200 text-slate-600';
+      document.getElementById('editTotalBadge').textContent = `合計 ${total} 枚`;
+
+      const container = document.getElementById('editPosesContainer');
+      container.innerHTML = state.poses.map(p => {
+        const blocked = !!item.blocked?.[p];
+        const count = item.counts?.[p] || 0;
+        return `
+          <div class="rounded-2xl border ${blocked ? 'bg-slate-100 border-slate-200' : 'bg-white border-slate-200 shadow-sm'} p-3 flex flex-col items-center">
+            <div class="text-xs font-bold text-slate-600 mb-2">${escapeHtml(p)}</div>
+            <div class="flex items-center justify-between w-full gap-1">
+              <button type="button" data-pose="${escapeHtml(p)}" data-delta="-1"
+                ${blocked || count <= 0 ? 'disabled' : ''}
+                class="btn-pose-delta w-11 h-11 rounded-xl bg-slate-100 hover:bg-slate-200 active:bg-slate-300 text-xl font-bold text-slate-700 disabled:opacity-35 disabled:pointer-events-none transition">
+                −
+              </button>
+              <span class="text-xl font-bold ${blocked ? 'text-slate-400' : 'text-slate-900'} min-w-[2rem] text-center">
+                ${blocked ? '■' : count}
+              </span>
+              <button type="button" data-pose="${escapeHtml(p)}" data-delta="1"
+                ${blocked ? 'disabled' : ''}
+                class="btn-pose-delta w-11 h-11 rounded-xl bg-indigo-50 hover:bg-indigo-100 active:bg-indigo-200 text-xl font-bold text-indigo-700 disabled:opacity-35 disabled:pointer-events-none transition">
+                ＋
+              </button>
+            </div>
+          </div>
+        `;
+      }).join('');
+
+      const keep = typeof item.keep === 'number' ? item.keep : DEFAULT_KEEP;
+      document.getElementById('editKeepValue').textContent = keep;
+      document.getElementById('btnKeepMinus').disabled = keep <= 0;
+    }
+
+    function changePoseCount(pose, delta) {
+      const item = state.items.find(it => it.id === editingId);
+      if (!item || item.blocked?.[pose]) return;
+      const before = item.counts?.[pose] || 0;
+      const after = before + delta;
+      if (after < 0) return;
+      item.counts[pose] = after;
+      saveState();
+      renderAll();
+    }
+
+    function changeKeepCount(delta) {
+      const item = state.items.find(it => it.id === editingId);
+      if (!item) return;
+      const before = typeof item.keep === 'number' ? item.keep : DEFAULT_KEEP;
+      const after = before + delta;
+      if (after < 0) return;
+      item.keep = after;
+      saveState();
+      renderAll();
+    }
+
+    // =========================================================================
+    // 絵柄の追加・名前変更・削除（カスタムモーダル使用）
+    // =========================================================================
+    let promptCallback = null;
+    function openPrompt({ title, initialValue = '', onSubmit }) {
+      document.getElementById('promptTitle').textContent = title;
+      const input = document.getElementById('promptInput');
+      input.value = initialValue;
+      document.getElementById('promptError').classList.add('hidden');
+      promptCallback = onSubmit;
+      document.getElementById('promptModal').classList.remove('hidden');
+      setTimeout(() => { input.focus(); input.select(); }, 50);
+    }
+
+    function closePrompt() {
+      document.getElementById('promptModal').classList.add('hidden');
+      promptCallback = null;
+    }
+
+    let confirmCallback = null;
+    function openConfirm({ title, message, onConfirm }) {
+      document.getElementById('confirmTitle').textContent = title;
+      document.getElementById('confirmMessage').textContent = message;
+      confirmCallback = onConfirm;
+      document.getElementById('confirmModal').classList.remove('hidden');
+    }
+
+    function closeConfirm() {
+      document.getElementById('confirmModal').classList.add('hidden');
+      confirmCallback = null;
+    }
+
+    function handleAddDesign() {
+      openPrompt({
+        title: '新しい絵柄を追加',
+        initialValue: '',
+        onSubmit: (val) => {
+          const name = val.trim();
+          if (!name) return '絵柄名を入力してください。';
+          if (state.items.some(it => norm(it.name) === norm(name))) {
+            return `「${name}」はすでに登録されています。`;
+          }
+          const counts = {};
+          state.poses.forEach(p => { counts[p] = 0; });
+          const newItem = { id: uid(), name, counts, blocked: {}, keep: DEFAULT_KEEP };
+          state.items.push(newItem);
+          saveState();
+          document.getElementById('searchInput').value = '';
+          updateClearSearchBtn();
+          renderAll();
+          showToast(`「${name}」を追加しました`);
+          return null;
+        }
+      });
+    }
+
+    function handleRenameDesign() {
+      const item = state.items.find(it => it.id === editingId);
+      if (!item) return;
+      openPrompt({
+        title: '絵柄の名前を変更',
+        initialValue: item.name,
+        onSubmit: (val) => {
+          const name = val.trim();
+          if (!name) return '絵柄名を入力してください。';
+          if (name === item.name) return null;
+          if (state.items.some(it => it.id !== item.id && norm(it.name) === norm(name))) {
+            return `「${name}」はすでに登録されています。`;
+          }
+          item.name = name;
+          saveState();
+          renderAll();
+          showToast('名前を変更しました');
+          return null;
+        }
+      });
+    }
+
+    function handleDeleteDesign() {
+      const item = state.items.find(it => it.id === editingId);
+      if (!item) return;
+      const total = getItemTotal(item);
+      openConfirm({
+        title: '絵柄を削除',
+        message: `「${item.name}」を削除します。\n所持 ${total} 枚の記録も消えます。\n\nよろしいですか？`,
+        onConfirm: () => {
+          state.items = state.items.filter(it => it.id !== item.id);
+          saveState();
+          closeEditModal();
+          renderAll();
+          showToast(`「${item.name}」を削除しました`);
+        }
+      });
+    }
+
+    // =========================================================================
+    // トレード一覧・未所持一覧モーダル
+    // =========================================================================
+    function openListModal(mode) {
+      currentListMode = mode;
+      const skipWrapper = document.getElementById('skipAllWrapper');
+      if (mode === 'trade') {
+        document.getElementById('listModalTitle').textContent = 'トレードに出せる一覧';
+        skipWrapper.classList.add('hidden');
+      } else {
+        document.getElementById('listModalTitle').textContent = '未所持の一覧';
+        skipWrapper.classList.remove('hidden');
+      }
+      refreshListModal();
+      document.getElementById('listModal').classList.remove('hidden');
+    }
+
+    function refreshListModal() {
+      const textarea = document.getElementById('listModalText');
+      const info = document.getElementById('listModalInfo');
+      if (currentListMode === 'trade') {
+        const lines = buildTradeLines();
+        textarea.value = lines.join('\n');
+        info.textContent = `${lines.length} 絵柄（手元に残す枚数は絵柄ごとの設定。標準 ${DEFAULT_KEEP} 枚）`;
+      } else {
+        const skipAll = document.getElementById('chkSkipAll').checked;
+        const { lines, allMissing } = buildMissingLines(skipAll);
+        textarea.value = lines.join('\n');
+        const note = skipAll
+          ? `全種未所持 ${allMissing} 絵柄は省略`
+          : `うち全種未所持 ${allMissing}`;
+        info.textContent = `未所持あり ${lines.length} 絵柄（${note}）`;
+      }
+    }
+
+    function copyListText() {
+      const text = document.getElementById('listModalText').value;
+      if (!text) {
+        showToast('コピーする内容がありません', true);
+        return;
+      }
+      // iFrame環境でも確実に動く execCommand ベース + textarea選択
+      const ta = document.getElementById('listModalText');
+      ta.focus();
+      ta.select();
+      ta.setSelectionRange(0, ta.value.length);
+      let ok = false;
+      try {
+        ok = document.execCommand('copy');
+      } catch (e) {
+        ok = false;
+      }
+      if (ok) {
+        const count = text.split('\n').length;
+        showToast(`コピーしました（${count} 絵柄）`);
+      } else if (navigator.clipboard && navigator.clipboard.writeText) {
+        navigator.clipboard.writeText(text)
+          .then(() => showToast(`コピーしました（${text.split('\n').length} 絵柄）`))
+          .catch(() => showToast('コピーに失敗しました', true));
+      } else {
+        showToast('コピーに失敗しました', true);
+      }
+    }
+
+    function saveListText() {
+      const text = document.getElementById('listModalText').value;
+      if (!text) {
+        showToast('保存する内容がありません', true);
+        return;
+      }
+      const prefix = currentListMode === 'trade' ? 'トレード一覧' : '未所持一覧';
+      const filename = outputName(state.fileName, prefix);
+      const blob = new Blob([text + '\n'], { type: 'text/plain;charset=utf-8' });
+      triggerDownload(blob, filename);
+      showToast(`${filename} を保存しました`);
+    }
+
+    function triggerDownload(blob, filename) {
+      const url = URL.createObjectURL(blob);
+      const a = document.createElement('a');
+      a.href = url;
+      a.download = filename;
+      document.body.appendChild(a);
+      a.click();
+      document.body.removeChild(a);
+      setTimeout(() => URL.revokeObjectURL(url), 1000);
+    }
+
+    // =========================================================================
+    // Excel (.xlsx) 読み込み・書き出し (ExcelJS)
+    // =========================================================================
+    /** 黒塗りセル判定（photo_manager.py の is_blocked 準拠） */
+    function isCellBlocked(cell) {
+      const fill = cell.fill;
+      if (!fill || fill.type !== 'pattern' || fill.pattern !== 'solid') return false;
+      const fg = fill.fgColor;
+      if (!fg) return false;
+      if (fg.argb) {
+        const argb = String(fg.argb).toUpperCase();
+        if (argb === 'FF000000' || argb === '00000000') return true;
+      }
+      if (fg.theme === 1 && (fg.tint === undefined || fg.tint === null || fg.tint <= 0.05)) {
+        return true;
+      }
+      if (fg.indexed === 8) return true;
+      return false;
+    }
+
+    async function importExcelFile(file) {
+      try {
+        const buffer = await file.arrayBuffer();
+        const wb = new ExcelJS.Workbook();
+        await wb.xlsx.load(buffer);
+        const ws = wb.worksheets[0];
+        if (!ws) throw new Error('シートが見つかりません。');
+
+        const headerRow = ws.getRow(HEADER_ROW);
+        const poses = [];
+        const poseColMap = {}; // poseName -> colIndex
+        let keepCol = null;
+
+        const maxCol = Math.max(ws.columnCount, headerRow.cellCount);
+        for (let c = NAME_COL + 1; c <= maxCol; c++) {
+          const val = headerRow.getCell(c).value;
+          const text = val === null || val === undefined ? '' : String(val).trim();
+          if (!text) continue;
+          if (text === KEEP_HEADER) {
+            keepCol = c;
+          } else {
+            poses.push(text);
+            poseColMap[text] = c;
+          }
+        }
+
+        if (poses.length === 0) {
+          throw new Error(`見出し行（${HEADER_ROW}行目）にポーズ名が見つかりません。`);
+        }
+
+        const items = [];
+        for (let r = HEADER_ROW + 1; r <= ws.rowCount; r++) {
+          const row = ws.getRow(r);
+          const rawName = row.getCell(NAME_COL).value;
+          const name = rawName === null || rawName === undefined ? '' : String(rawName).trim();
+          if (!name) continue;
+
+          const counts = {};
+          const blocked = {};
+          for (const p of poses) {
+            const cell = row.getCell(poseColMap[p]);
+            if (isCellBlocked(cell)) {
+              blocked[p] = true;
+              counts[p] = 0;
+            } else {
+              const v = cell.value;
+              const num = (v === null || v === undefined || v === '') ? 0 : parseInt(v, 10);
+              counts[p] = Number.isNaN(num) || num < 0 ? 0 : num;
+            }
+          }
+
+          let keep = DEFAULT_KEEP;
+          if (keepCol !== null) {
+            const kv = row.getCell(keepCol).value;
+            const kn = (kv === null || kv === undefined || kv === '') ? DEFAULT_KEEP : parseInt(kv, 10);
+            if (!Number.isNaN(kn) && kn >= 0) keep = kn;
+          }
+
+          items.push({ id: uid(), name, counts, blocked, keep });
+        }
+
+        state = { fileName: file.name, poses, items };
+        saveState();
+        document.getElementById('searchInput').value = '';
+        updateClearSearchBtn();
+        renderAll();
+        showToast(`${file.name} を読み込みました（${items.length} 絵柄）`);
+      } catch (err) {
+        console.error(err);
+        showToast(`読込エラー: ${err.message}`, true);
+      }
+    }
+
+    async function exportExcelFile() {
+      try {
+        const wb = new ExcelJS.Workbook();
+        const ws = wb.addWorksheet('一覧');
+
+        const needKeepCol = state.items.some(it => (it.keep ?? DEFAULT_KEEP) !== DEFAULT_KEEP);
+        const totalCols = 1 + state.poses.length + (needKeepCol ? 1 : 0);
+
+        const thinBorder = {
+          top: { style: 'thin', color: { argb: 'FFD0D7DE' } },
+          left: { style: 'thin', color: { argb: 'FFD0D7DE' } },
+          bottom: { style: 'thin', color: { argb: 'FFD0D7DE' } },
+          right: { style: 'thin', color: { argb: 'FFD0D7DE' } }
+        };
+
+        // 列幅設定
+        ws.getColumn(1).width = 3;
+        ws.getColumn(NAME_COL).width = 30;
+        state.poses.forEach((_, idx) => {
+          ws.getColumn(NAME_COL + 1 + idx).width = 10;
+        });
+        if (needKeepCol) {
+          ws.getColumn(NAME_COL + 1 + state.poses.length).width = 12;
+        }
+
+        // 見出し行 (2行目)
+        const headRow = ws.getRow(HEADER_ROW);
+        headRow.getCell(NAME_COL).value = '名前';
+        state.poses.forEach((p, idx) => {
+          headRow.getCell(NAME_COL + 1 + idx).value = p;
+        });
+        if (needKeepCol) {
+          headRow.getCell(NAME_COL + 1 + state.poses.length).value = KEEP_HEADER;
+        }
+        for (let c = NAME_COL; c < NAME_COL + totalCols; c++) {
+          const cell = headRow.getCell(c);
+          cell.font = { bold: true };
+          cell.alignment = { horizontal: c === NAME_COL ? 'left' : 'center', vertical: 'middle' };
+          cell.fill = { type: 'pattern', pattern: 'solid', fgColor: { argb: 'FFF1F5F9' } };
+          cell.border = thinBorder;
+        }
+
+        // データ行 (3行目以降)
+        state.items.forEach((item, i) => {
+          const r = HEADER_ROW + 1 + i;
+          const row = ws.getRow(r);
+
+          const nameCell = row.getCell(NAME_COL);
+          nameCell.value = item.name;
+          nameCell.alignment = { horizontal: 'left', vertical: 'middle' };
+          nameCell.border = thinBorder;
+
+          state.poses.forEach((p, idx) => {
+            const cell = row.getCell(NAME_COL + 1 + idx);
+            cell.alignment = { horizontal: 'center', vertical: 'middle' };
+            cell.border = thinBorder;
+            if (item.blocked?.[p]) {
+              cell.value = null;
+              cell.fill = { type: 'pattern', pattern: 'solid', fgColor: { argb: 'FF000000' } };
+            } else {
+              const n = item.counts?.[p] || 0;
+              cell.value = n > 0 ? n : null; // 0枚は空欄
+            }
+          });
+
+          if (needKeepCol) {
+            const keepCell = row.getCell(NAME_COL + 1 + state.poses.length);
+            const k = item.keep ?? DEFAULT_KEEP;
+            keepCell.value = k === DEFAULT_KEEP ? null : k;
+            keepCell.alignment = { horizontal: 'center', vertical: 'middle' };
+            keepCell.border = thinBorder;
+          }
+        });
+
+        const buf = await wb.xlsx.writeBuffer();
+        const blob = new Blob([buf], {
+          type: 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet'
+        });
+        const fname = state.fileName && state.fileName.endsWith('.xlsx')
+          ? state.fileName
+          : `${state.fileName || '生写真_一覧'}.xlsx`;
+        triggerDownload(blob, fname);
+        showToast(`${fname} を保存しました`);
+      } catch (err) {
+        console.error(err);
+        showToast(`保存エラー: ${err.message}`, true);
+      }
+    }
+
+    // =========================================================================
+    // イベントリスナー登録
+    // =========================================================================
+    function updateClearSearchBtn() {
+      const val = document.getElementById('searchInput').value;
+      document.getElementById('btnClearSearch').classList.toggle('hidden', !val);
+    }
+
+    document.addEventListener('DOMContentLoaded', () => {
+      loadState();
+      renderAll();
+
+      // Excel読込・保存
+      const excelInput = document.getElementById('excelInput');
+      document.getElementById('btnImport').addEventListener('click', () => {
+        excelInput.value = '';
+        excelInput.click();
+      });
+      excelInput.addEventListener('change', (e) => {
+        const file = e.target.files?.[0];
+        if (file) importExcelFile(file);
+      });
+      document.getElementById('btnExport').addEventListener('click', exportExcelFile);
+
+      // ツールバー
+      document.getElementById('btnTradeList').addEventListener('click', () => openListModal('trade'));
+      document.getElementById('btnMissingList').addEventListener('click', () => openListModal('missing'));
+      document.getElementById('btnAddDesign').addEventListener('click', handleAddDesign);
+
+      // 検索
+      const searchInput = document.getElementById('searchInput');
+      searchInput.addEventListener('input', () => {
+        updateClearSearchBtn();
+        renderList();
+      });
+      document.getElementById('btnClearSearch').addEventListener('click', () => {
+        searchInput.value = '';
+        updateClearSearchBtn();
+        renderList();
+        searchInput.focus();
+      });
+
+      // 絵柄カードタップ（イベント委譲）
+      document.getElementById('designList').addEventListener('click', (e) => {
+        const card = e.target.closest('.design-card');
+        if (card) openEditModal(card.dataset.id);
+      });
+
+      // 編集モーダル操作
+      document.getElementById('btnCloseEdit').addEventListener('click', closeEditModal);
+      document.getElementById('editModal').addEventListener('click', (e) => {
+        if (e.target.id === 'editModal') closeEditModal();
+      });
+      document.getElementById('editPosesContainer').addEventListener('click', (e) => {
+        const btn = e.target.closest('.btn-pose-delta');
+        if (!btn || btn.disabled) return;
+        changePoseCount(btn.dataset.pose, parseInt(btn.dataset.delta, 10));
+      });
+      document.getElementById('btnKeepMinus').addEventListener('click', () => changeKeepCount(-1));
+      document.getElementById('btnKeepPlus').addEventListener('click', () => changeKeepCount(1));
+      document.getElementById('btnRenameDesign').addEventListener('click', handleRenameDesign);
+      document.getElementById('btnDeleteDesign').addEventListener('click', handleDeleteDesign);
+
+      // 一覧モーダル操作
+      document.getElementById('btnCloseList').addEventListener('click', () => {
+        document.getElementById('listModal').classList.add('hidden');
+      });
+      document.getElementById('listModal').addEventListener('click', (e) => {
+        if (e.target.id === 'listModal') document.getElementById('listModal').classList.add('hidden');
+      });
+      document.getElementById('chkSkipAll').addEventListener('change', refreshListModal);
+      document.getElementById('btnCopyText').addEventListener('click', copyListText);
+      document.getElementById('btnSaveText').addEventListener('click', saveListText);
+
+      // 汎用入力モーダル
+      document.getElementById('btnPromptCancel').addEventListener('click', closePrompt);
+      document.getElementById('btnPromptOk').addEventListener('click', () => {
+        if (!promptCallback) return;
+        const err = promptCallback(document.getElementById('promptInput').value);
+        if (err) {
+          const el = document.getElementById('promptError');
+          el.textContent = err;
+          el.classList.remove('hidden');
+        } else {
+          closePrompt();
+        }
+      });
+      document.getElementById('promptInput').addEventListener('keydown', (e) => {
+        if (e.key === 'Enter') document.getElementById('btnPromptOk').click();
+      });
+
+      // 汎用確認モーダル
+      document.getElementById('btnConfirmCancel').addEventListener('click', closeConfirm);
+      document.getElementById('btnConfirmOk').addEventListener('click', () => {
+        const cb = confirmCallback;
+        closeConfirm();
+        if (cb) cb();
+      });
+    });
+  </script>
+  <script>
+    if('serviceWoker' in navigator){
+      window.addEventListener('load',()=>{
+        navigator.serviceWorker.register('./sw.js').catch((err)=>console.error('Service Woker登録エラー:',err));
+      });
+    }
+  </script>
+</body>
+</html>
